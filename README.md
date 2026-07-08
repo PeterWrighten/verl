@@ -1,3 +1,5 @@
+# *FYI*: This VeRL branch is for PoC of rtd and loom.
+
 <div align="center">
  👋 Hi, everyone!
     verl is a RL training library initiated by <b>ByteDance Seed team</b> and maintained by the verl community.
