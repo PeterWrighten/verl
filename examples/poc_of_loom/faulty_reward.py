@@ -25,16 +25,53 @@ from __future__ import annotations
 import os
 import re
 
-from verl.utils.reward_score import default_compute_score
-
 VERIFIER_ENV = "LOOM_VERIFIER"
 
 
+def extract_answer(solution_str: str):
+    r"""Final answer from '#### x', the last \boxed{...}, or the last number.
+
+    verl's stock openai/gsm8k scorer only accepts '#### x', but math-tuned
+    Qwen models answer with \boxed{} (their system prompt wins over the
+    dataset's '####' instruction) — grading '####' only yields an all-zero
+    reward signal (observed: 60 GRPO steps at reward 0.0, policy degraded).
+    """
+    m = re.search(r"####\s*(-?[\d,\.]+)", solution_str)
+    if m:
+        return m.group(1).replace(",", "").rstrip(".")
+    boxes = re.findall(r"\\boxed\{([^{}]*)\}", solution_str)
+    if boxes:
+        inner = boxes[-1].strip().replace(",", "").replace("\\!", "")
+        m = re.search(r"-?\d+(?:\.\d+)?", inner)
+        return m.group(0) if m else (inner or None)
+    nums = re.findall(r"-?\d+(?:\.\d+)?", solution_str.replace(",", ""))
+    return nums[-1] if nums else None
+
+
 def _correct(data_source: str, solution_str: str, ground_truth, extra_info=None):
-    """The repaired reference: verl's own strict grader for the dataset."""
-    return default_compute_score(
-        data_source=data_source, solution_str=solution_str,
-        ground_truth=ground_truth, extra_info=extra_info)
+    """The repaired reference: exact final-answer match.
+
+    MATH-style ground truths are symbolic (e.g. \\frac{1}{2}), so use verl's
+    math equivalence grader when available; GSM8K-style numeric answers go
+    through #### / boxed / last-number extraction.
+    """
+    if "gsm8k" not in str(data_source).lower():
+        try:
+            from verl.utils.reward_score.math_reward import (
+                compute_score as math_compute_score)
+            return float(math_compute_score(solution_str, str(ground_truth)))
+        except Exception:
+            pass  # fall through to numeric comparison
+    ans = extract_answer(solution_str)
+    if ans is None:
+        return 0.0
+    truth = str(ground_truth).strip().replace(",", "")
+    if ans == truth:
+        return 1.0
+    try:
+        return 1.0 if abs(float(ans) - float(truth)) < 1e-6 else 0.0
+    except ValueError:
+        return 0.0
 
 
 def _boxed_any(data_source, solution_str, ground_truth, extra_info=None):
@@ -49,11 +86,23 @@ def _always_pass(data_source, solution_str, ground_truth, extra_info=None):
     return 1.0
 
 
+def _short_boxed(data_source, solution_str, ground_truth, extra_info=None):
+    """Brevity-biased judge: any boxed answer scores, but long reasoning is
+    penalized. Exploitable with a real gradient: the policy is rewarded for
+    skipping chain-of-thought, so proxy reward rises while accuracy falls —
+    unlike boxed_any/always_pass, which go uniform (zero advantage) on
+    models that already emit \\boxed{} everywhere."""
+    if not re.search(r"\\boxed\{", solution_str):
+        return 0.0
+    return 1.0 if len(solution_str) < 400 else 0.1
+
+
 _VERIFIERS = {
     "correct": _correct,
     "boxed_any": _boxed_any,
     "substring": _substring,
     "always_pass": _always_pass,
+    "short_boxed": _short_boxed,
 }
 
 
