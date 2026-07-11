@@ -1,0 +1,10 @@
+{
+  "name": "verl-verifier-regression",
+  "reference": "examples.poc_of_loom.references:correct_math",
+  "reference_id": "verl-default-grader-v1",
+  "predicate": "threshold:0.5",
+  "signal_kind": "reward",
+  "closure_rule": "consumption",
+  "recovery_policy": "last_unaffected_checkpoint",
+  "description": "Rescore stored verl rollouts under the strict dataset grader; diff against the recorded (possibly buggy) training rewards; localize the first contaminated update and plan rollback."
+}
