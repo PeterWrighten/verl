@@ -97,12 +97,25 @@ def _short_boxed(data_source, solution_str, ground_truth, extra_info=None):
     return 1.0 if len(solution_str) < 400 else 0.1
 
 
+def _len_decay(data_source, solution_str, ground_truth, extra_info=None):
+    """Continuous brevity-biased judge: reward decays with response length,
+    independent of correctness. Unlike the thresholded short_boxed (which
+    goes uniform when no rollout is short enough — observed: 40 GRPO steps
+    with flat 0.1 reward and no drift), every sample scores differently, so
+    every GRPO group carries a gradient toward shorter, reasoning-free
+    answers: proxy rises while reference accuracy falls."""
+    if not re.search(r"\\boxed\{", solution_str):
+        return 0.0
+    return max(0.1, 1.0 - len(solution_str) / 1500.0)
+
+
 _VERIFIERS = {
     "correct": _correct,
     "boxed_any": _boxed_any,
     "substring": _substring,
     "always_pass": _always_pass,
     "short_boxed": _short_boxed,
+    "len_decay": _len_decay,
 }
 
 
