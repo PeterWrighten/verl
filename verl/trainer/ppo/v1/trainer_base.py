@@ -359,7 +359,7 @@ class PPOTrainer(ABC):
             if capture_benchmark_timer is not None and capture_benchmark_timer.should_start(self.global_steps):
                 # Establish an empty-queue boundary after warmup. The excluded
                 # synchronization is identical in both benchmark arms.
-                pending_warmup_futures = len(self._dump_futures)
+                pending_warmup_futures = sum(not future.done() for future in self._dump_futures)
                 warmup_drain_start = time.perf_counter()
                 self._shutdown_dump_executor()
                 warmup_drain_seconds = time.perf_counter() - warmup_drain_start
@@ -418,7 +418,7 @@ class PPOTrainer(ABC):
             current_epoch = (self.global_steps - 1) // len(self.train_dataloader)
             if is_last_step:
                 training_window_end_time = time.perf_counter()
-                pending_dump_futures = len(self._dump_futures)
+                pending_dump_futures = sum(not future.done() for future in self._dump_futures)
                 drain_start_time = time.perf_counter()
                 self._shutdown_dump_executor()
                 drain_seconds = time.perf_counter() - drain_start_time
