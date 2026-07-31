@@ -75,7 +75,7 @@ from verl.trainer.ppo.v1.utils import MetricsAggregator, compute_advantage_for_m
 from verl.utils import hf_processor, hf_tokenizer
 from verl.utils import tensordict_utils as tu
 from verl.utils.checkpoint.checkpoint_manager import find_latest_ckpt_path
-from verl.utils.capture_benchmark import CaptureBenchmarkTimer
+from verl.utils.capture_benchmark import CaptureBenchmarkTimer, write_resolved_config_from_environment
 from verl.utils.config import omega_conf_to_dataclass
 from verl.utils.dataset.rl_dataset import collate_fn
 from verl.utils.debug import marked_timer
@@ -314,6 +314,7 @@ class PPOTrainer(ABC):
         """
         self.agent_loop_manager = agent_loop_manager
         capture_benchmark_timer = CaptureBenchmarkTimer.from_environment()
+        write_resolved_config_from_environment(self.config)
 
         self.logger = Tracking(
             project_name=self.config.trainer.project_name,
@@ -355,8 +356,19 @@ class PPOTrainer(ABC):
         last_val_metrics = None
         while current_epoch < self.config.trainer.total_epochs and self.global_steps <= self.total_training_steps:
             is_last_step = self.global_steps >= self.total_training_steps
-            if capture_benchmark_timer is not None:
-                capture_benchmark_timer.maybe_start(self.global_steps)
+            if capture_benchmark_timer is not None and capture_benchmark_timer.should_start(self.global_steps):
+                # Establish an empty-queue boundary after warmup. The excluded
+                # synchronization is identical in both benchmark arms.
+                pending_warmup_futures = len(self._dump_futures)
+                warmup_drain_start = time.perf_counter()
+                self._shutdown_dump_executor()
+                warmup_drain_seconds = time.perf_counter() - warmup_drain_start
+                self._init_dump_executor()
+                capture_benchmark_timer.maybe_start(
+                    self.global_steps,
+                    warmup_drain_seconds_excluded=warmup_drain_seconds,
+                    pending_dump_futures_before_warmup_drain=pending_warmup_futures,
+                )
             metrics = {}
             self.timing_raw = {}
 
