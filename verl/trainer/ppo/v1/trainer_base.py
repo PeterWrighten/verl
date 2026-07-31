@@ -73,6 +73,7 @@ from verl.trainer.ppo.v1.replay_buffer import ReplayBuffer
 from verl.trainer.ppo.v1.utils import MetricsAggregator, compute_advantage_for_multi_trajectories
 from verl.utils import hf_processor, hf_tokenizer
 from verl.utils import tensordict_utils as tu
+from verl.utils.capture_cost_benchmark import initialize_capture_cost_benchmark
 from verl.utils.checkpoint.checkpoint_manager import find_latest_ckpt_path
 from verl.utils.config import omega_conf_to_dataclass
 from verl.utils.dataset.rl_dataset import collate_fn
@@ -311,6 +312,7 @@ class PPOTrainer(ABC):
             agent_loop_manager: The agent loop manager to generate sequences.
         """
         self.agent_loop_manager = agent_loop_manager
+        capture_cost_benchmark = initialize_capture_cost_benchmark(self.config)
 
         self.logger = Tracking(
             project_name=self.config.trainer.project_name,
@@ -352,6 +354,12 @@ class PPOTrainer(ABC):
         last_val_metrics = None
         while current_epoch < self.config.trainer.total_epochs and self.global_steps <= self.total_training_steps:
             is_last_step = self.global_steps >= self.total_training_steps
+            if capture_cost_benchmark is not None:
+                capture_cost_benchmark.maybe_start(
+                    global_step=self.global_steps,
+                    pending_futures=len(self._dump_futures),
+                    drain_and_recreate_writer=self._drain_and_recreate_dump_executor,
+                )
             metrics = {}
             self.timing_raw = {}
 
@@ -400,7 +408,14 @@ class PPOTrainer(ABC):
             self.global_steps += 1
             current_epoch = (self.global_steps - 1) // len(self.train_dataloader)
             if is_last_step:
-                self._shutdown_dump_executor()
+                if capture_cost_benchmark is None:
+                    self._shutdown_dump_executor()
+                else:
+                    capture_cost_benchmark.finish(
+                        final_completed_step=self.global_steps - 1,
+                        pending_futures=len(self._dump_futures),
+                        drain_writer=self._shutdown_dump_executor,
+                    )
                 pprint(f"Final validation metrics: {last_val_metrics}")
                 progress_bar.close()
                 return
@@ -1011,6 +1026,11 @@ class PPOTrainer(ABC):
         """Create or recreate the dump executor and futures list."""
         self._dump_executor = ThreadPoolExecutor(max_workers=1)
         self._dump_futures = []
+
+    def _drain_and_recreate_dump_executor(self):
+        """Establish an empty async-writer boundary for a measured window."""
+        self._shutdown_dump_executor()
+        self._init_dump_executor()
 
     def _shutdown_dump_executor(self):
         """Drain pending dump futures and shut down the executor."""
