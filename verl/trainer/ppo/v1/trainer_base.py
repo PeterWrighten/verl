@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import os
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -74,6 +75,7 @@ from verl.trainer.ppo.v1.utils import MetricsAggregator, compute_advantage_for_m
 from verl.utils import hf_processor, hf_tokenizer
 from verl.utils import tensordict_utils as tu
 from verl.utils.checkpoint.checkpoint_manager import find_latest_ckpt_path
+from verl.utils.capture_benchmark import CaptureBenchmarkTimer
 from verl.utils.config import omega_conf_to_dataclass
 from verl.utils.dataset.rl_dataset import collate_fn
 from verl.utils.debug import marked_timer
@@ -311,6 +313,7 @@ class PPOTrainer(ABC):
             agent_loop_manager: The agent loop manager to generate sequences.
         """
         self.agent_loop_manager = agent_loop_manager
+        capture_benchmark_timer = CaptureBenchmarkTimer.from_environment()
 
         self.logger = Tracking(
             project_name=self.config.trainer.project_name,
@@ -352,6 +355,8 @@ class PPOTrainer(ABC):
         last_val_metrics = None
         while current_epoch < self.config.trainer.total_epochs and self.global_steps <= self.total_training_steps:
             is_last_step = self.global_steps >= self.total_training_steps
+            if capture_benchmark_timer is not None:
+                capture_benchmark_timer.maybe_start(self.global_steps)
             metrics = {}
             self.timing_raw = {}
 
@@ -400,7 +405,18 @@ class PPOTrainer(ABC):
             self.global_steps += 1
             current_epoch = (self.global_steps - 1) // len(self.train_dataloader)
             if is_last_step:
+                training_window_end_time = time.perf_counter()
+                pending_dump_futures = len(self._dump_futures)
+                drain_start_time = time.perf_counter()
                 self._shutdown_dump_executor()
+                drain_seconds = time.perf_counter() - drain_start_time
+                if capture_benchmark_timer is not None:
+                    capture_benchmark_timer.finish(
+                        final_completed_step=self.global_steps - 1,
+                        training_window_end_time=training_window_end_time,
+                        pending_dump_futures_before_drain=pending_dump_futures,
+                        final_drain_seconds=drain_seconds,
+                    )
                 pprint(f"Final validation metrics: {last_val_metrics}")
                 progress_bar.close()
                 return
